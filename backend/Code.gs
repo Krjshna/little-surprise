@@ -108,6 +108,9 @@ function doPost(e) {
         e.postData.type.split(';')[0] !== 'text/plain' || e.postData.contents.length > 401000) return denied();
     const data = JSON.parse(e.postData.contents);
     const { kind, id, invite, jpeg } = data;
+    // Previously opened pages only offered D and omitted the answer field.
+    const answer = data.answer === undefined ? 'd' : data.answer;
+    if (kind === 'answer' && (typeof answer !== 'string' || !/^[abcd]$/.test(answer))) return denied();
     const props = PropertiesService.getScriptProperties();
     if (props.getProperty('disabled') === 'true') return denied();
     if (kind === 'start') {
@@ -167,9 +170,11 @@ function doPost(e) {
       save();
       try {
         if (kind === 'answer') {
-          mail_(guest ? '😂 Someone picked “Annoying Krishna”!' : '😂 Agent Shanika has assigned you a new job!',
-            guest ? 'A visitor chose “Annoying Krishna” as the best medicine for boredom and shared that answer with you.' :
-              'Shanika chose “Annoying Krishna” as the best medicine for boredom and chose to share her answer.');
+          const choices = { a: 'Sleeping again', b: 'Watching reels for 5 hours',
+            c: 'Eating something tasty', d: 'Annoying Krishna' };
+          const choice = answer.toUpperCase() + '. ' + choices[answer];
+          mail_('💌 Little Surprise · ' + choice,
+            'A visitor chose to share this answer with you.\n\nWhat is the best medicine for boredom?\n' + choice);
         } else {
           mail_('Please delete a shared smile', 'A deletion was requested for ' + record.name);
         }

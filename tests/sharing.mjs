@@ -26,8 +26,8 @@ try {
       const request = route.request();
       if (request.method() !== 'POST') return route.continue();
       assert.equal(request.url(), 'https://script.google.com/macros/s/local-test/exec');
-      const { kind, id, jpeg } = JSON.parse(request.postData());
-      requests.push({ kind, id, jpeg });
+      const { kind, id, jpeg, answer } = JSON.parse(request.postData());
+      requests.push({ kind, id, jpeg, answer });
       if (kind === 'photo' && requests.length === 1) {
         await pending;
         return route.fulfill({ status: 200, body: 'not a receipt', headers: { 'access-control-allow-origin': '*' } });
@@ -55,10 +55,12 @@ try {
     await click('Annoying Krishna');
     assert.equal(requests.length, 1);
     assert.match(requests[0].jpeg, /^\/9j\//);
-    await click('Send him the news');
+    await page.getByRole('checkbox', { name: /Email this answer to Krishna/ }).check();
+    assert.equal(requests.length, 1);
     await click('Next Mission');
     await page.locator('.runner').waitFor();
     assert.deepEqual(requests.map(r => r.kind), ['photo', 'answer']);
+    assert.equal(requests[1].answer, 'd');
     release();
     for (const step of ['Skip this game', 'Get My Prescription', 'See My Award', 'Claim My Reward',
       "There's Something More", 'See What I Made', "There's One More Thing", 'One Last Surprise',

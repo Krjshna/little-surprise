@@ -80,7 +80,7 @@ export function SmileMission({ onStart, onCapture, next }: {
           {phase === 'live' && <progress value={progress} max="1" aria-label="Time holding a smile" />}
           {(phase === 'idle' || phase === 'error') && (
             <>
-              <small>Hold a smile for a second to take one photo on this device. {offer ? 'You choose whether to share it.' : 'It stays here.'}</small>
+              <small>Hold a smile briefly to take one photo on this device. {offer ? 'You choose whether to share it.' : 'It stays here.'}</small>
               <button className="btn-primary btn-wide" onClick={open}>
                 {phase === 'idle' ? story.mission.smile.cta : 'Try camera again'}
               </button>

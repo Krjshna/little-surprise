@@ -9,7 +9,7 @@ import type { SfxName } from '../config/music';
 import { warmDetector, discardWarmDetector } from '../hooks/useSmileCamera';
 import { SmileMission } from '../components/SmileMission';
 import { CatchTeddy, Progress, TeddyClinic } from '../components/ExtraMissions';
-import { sharingEnabled, shareAnswer, useAnswerState } from '../utils/delivery';
+import { canShareAnswer, shareAnswer } from '../utils/delivery';
 import { useReducedMotion } from '../hooks/useReducedMotion';
 
 type MissionStep = 'intro' | 'smile' | 'question' | 'catch' | 'clinic' | 'award';
@@ -33,7 +33,7 @@ export function MissionScene({
 }) {
   const reduced = useReducedMotion();
   const [step, setStep] = useState<MissionStep>('intro');
-  const answerState = useAnswerState();
+  const [sendAnswer, setSendAnswer] = useState(false);
   const [selected, setSelected] = useState<string | null>(null);
   const [toast, setToast] = useState(false);
   const [awardEntered, setAwardEntered] = useState(0);
@@ -101,6 +101,7 @@ export function MissionScene({
 
   const chooseOption = useCallback(
     (id: string) => {
+      setSendAnswer(false);
       setSelected(id);
       playSfx('pop');
     },
@@ -304,25 +305,22 @@ export function MissionScene({
                   animate={{ opacity: 1, y: 0 }}
                   transition={{ delay: 0.14, duration: 0.28 }}
                 >
-                  {selected === 'd' && sharingEnabled && (
-                    <div className="news-choice" aria-live="polite">
-                      {answerState === 'sent' ? <p>Krishna’s been notified! 💌</p> :
-                        answerState === 'sending' ? <p>Sending your answer to Krishna…</p> : (
-                          <>
-                            <p>{answerState === 'failed' ? 'Couldn’t confirm delivery. Try again?' :
-                              'Should we officially inform Krishna about his new job? 😂'}</p>
-                            <button className="btn-secondary" onClick={shareAnswer}>
-                              {answerState === 'failed' ? 'Retry sending my answer 💌' : 'Send him the news 💌'}
-                            </button>
-                          </>
-                        )}
-                    </div>
+                  {canShareAnswer() && (
+                    <label className="news-choice" style={{ display: 'flex', minHeight: 44, alignItems: 'center', cursor: 'pointer' }}>
+                      <input type="checkbox" checked={sendAnswer} onChange={event => setSendAnswer(event.target.checked)}
+                        style={{ width: 20, height: 20, accentColor: '#c62674' }} />
+                      Email this answer to Krishna when I continue 💌
+                    </label>
                   )}
                   <div className="mission-actions-row">
                     <button type="button" className="btn-ghost" onClick={() => setSelected(null)}>
                       <RotateCcw size={15} aria-hidden="true" /> {mission.question.tryAnother}
                     </button>
-                    <button type="button" className="btn-primary" onClick={() => { setStep('catch'); scrollTop(); }}>
+                    <button type="button" className="btn-primary" onClick={() => {
+                      if (sendAnswer) void shareAnswer(selectedOption.id);
+                      setStep('catch');
+                      scrollTop();
+                    }}>
                       {mission.question.next}
                     </button>
                   </div>

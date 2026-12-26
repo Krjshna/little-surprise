@@ -5,6 +5,7 @@ import { SceneTransition } from './components/SceneTransition';
 import { people } from './config/story';
 import type { MusicCueName } from './config/music';
 import { useAudio } from './hooks/useAudio';
+import { prefetchDetector, warmDetector } from './hooks/useSmileCamera';
 import { WelcomeScene } from './scenes/WelcomeScene';
 import { LetterScene } from './scenes/LetterScene';
 import { MissionScene } from './scenes/MissionScene';
@@ -57,6 +58,11 @@ export default function App() {
   const handleEnterFinale = useCallback(() => {
     fadeOutMusic();
   }, [fadeOutMusic]);
+
+  useEffect(() => {
+    if (sceneIndex === 0) prefetchDetector();
+    if (sceneIndex === 1) warmDetector();
+  }, [sceneIndex]);
 
   // Warm up the heavier portrait assets while she reads earlier scenes.
   useEffect(() => {

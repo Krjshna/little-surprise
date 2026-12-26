@@ -6,34 +6,57 @@ import { captureFrame, compressPhoto } from '../utils/snapshot';
 type Phase = 'idle' | 'opening' | 'loading' | 'live' | 'preparing' | 'done' | 'error';
 const absolute = (path: string) => new URL(asset(path), document.baseURI).href;
 
+// The stock loader fetches the WASM only after it receives the face model.
+// Fetch both static files together. No camera permission or frames are involved.
+async function loadAssets() {
+  const download = async (path: string) => {
+    const response = await fetch(absolute(path), { cache: 'force-cache' });
+    if (!response.ok) throw new Error('Detector unavailable');
+    return response.blob();
+  };
+  return Promise.all([
+    download('assets/models/face_landmarker.task'),
+    download('mediapipe/wasm/vision_wasm_internal.wasm'),
+  ]);
+}
+
+let assets: ReturnType<typeof loadAssets> | undefined;
+export function prefetchDetector() {
+  if (assets) return;
+  const pending = loadAssets();
+  assets = pending;
+  void pending.catch(() => { if (assets === pending) assets = undefined; });
+}
+
 async function createDetector() {
-  // Download the model alongside the runtime, instead of waiting for WASM
-  // compilation before the browser can start the model request.
-  const model = fetch(absolute('assets/models/face_landmarker.task')).then(async response => {
-    if (!response.ok) throw new Error('Model unavailable');
-    return new Uint8Array(await response.arrayBuffer());
-  });
-  const [{ FaceLandmarker, FilesetResolver }, modelAssetBuffer] = await Promise.all([
-    import('@mediapipe/tasks-vision'), model,
+  const [{ FaceLandmarker, FilesetResolver }, [model, wasm]] = await Promise.all([
+    import('@mediapipe/tasks-vision'), assets ?? loadAssets(),
   ]);
   const files = await FilesetResolver.forVisionTasks(absolute('mediapipe/wasm'));
-  return FaceLandmarker.createFromOptions(files, {
-    baseOptions: { modelAssetBuffer, delegate: 'CPU' },
-    runningMode: 'VIDEO',
-    numFaces: 1,
-    outputFaceBlendshapes: true,
-  });
+  const binary = URL.createObjectURL(wasm);
+  try {
+    return await FaceLandmarker.createFromOptions({ ...files, wasmBinaryPath: binary }, {
+      baseOptions: { modelAssetBuffer: new Uint8Array(await model.arrayBuffer()), delegate: 'CPU' },
+      runningMode: 'VIDEO',
+      numFaces: 1,
+      outputFaceBlendshapes: true,
+    });
+  } finally {
+    URL.revokeObjectURL(binary);
+  }
 }
 
 // Start the local runtime during the briefing. No media device is opened here.
 let warming: Promise<FaceLandmarker> | undefined;
 export function warmDetector() {
   if (warming) return;
+  prefetchDetector();
   const pending = createDetector();
   warming = pending;
   void pending.catch(() => { if (warming === pending) warming = undefined; });
 }
 export function discardWarmDetector() {
+  assets = undefined;
   const pending = warming;
   warming = undefined;
   void pending?.then(model => model.close(), () => {});
@@ -93,6 +116,7 @@ export function useSmileCamera(onCapture: () => void) {
       if (!isSecureContext || !navigator.mediaDevices?.getUserMedia) {
         return fail('Open this link in Chrome or Safari to use the camera.');
       }
+      warmDetector();
       stream = await navigator.mediaDevices.getUserMedia({
         audio: false,
         video: { facingMode: { ideal: 'user' }, width: { ideal: 1280 }, height: { ideal: 960 } },
@@ -122,31 +146,47 @@ export function useSmileCamera(onCapture: () => void) {
         return;
       }
       detector = model;
+      // Analyze a smaller, unmirrored copy. Capture still uses the original video.
+      const input = document.createElement('canvas');
+      const ctx = input.getContext('2d', { alpha: false });
+      const holdMs = 550;
       setPhase('live');
       watchFrames();
       let lastFrame = -1;
       let lastRun = 0;
       let smooth = 0;
       let since = 0;
+      let smilingFrames = 0;
       let errors = 0;
       const scan = (now: number) => {
         if (signal.aborted || !detector) return;
-        if (video.readyState >= 2 && video.currentTime !== lastFrame && now - lastRun >= 110) {
-          if (now - lastRun > 450) since = smooth = 0;
+        if (video.readyState >= 2 && video.currentTime !== lastFrame && now - lastRun >= 90) {
+          if (now - lastRun > 450) since = smooth = smilingFrames = 0;
           lastFrame = video.currentTime;
           lastRun = now;
           watchFrames();
           try {
-            const result = detector.detectForVideo(video, now);
+            const scale = 480 / Math.max(video.videoWidth, video.videoHeight);
+            if (ctx && scale < 1) {
+              const w = Math.round(video.videoWidth * scale);
+              const h = Math.round(video.videoHeight * scale);
+              if (input.width !== w || input.height !== h) {
+                input.width = w;
+                input.height = h;
+              }
+              ctx.drawImage(video, 0, 0, w, h);
+            }
+            const result = detector.detectForVideo(ctx && scale < 1 ? input : video, now);
             const shapes = result.faceBlendshapes[0]?.categories;
             const score = (side: string) => shapes?.find(s => s.categoryName === 'mouthSmile' + side)?.score ?? 0;
             const raw = (score('Left') + score('Right')) / 2;
             setFace(Boolean(shapes?.length));
             smooth = shapes?.length ? smooth * 0.55 + raw * 0.45 : 0;
             since = smooth >= 0.36 && raw >= 0.24 ? since || now : 0;
+            smilingFrames = since ? smilingFrames + 1 : 0;
             const held = since ? now - since : 0;
-            setProgress(Math.min(1, held / 1000));
-            if (held >= 1000) {
+            setProgress(Math.min(1, held / holdMs, smilingFrames / 4));
+            if (held >= holdMs && smilingFrames >= 4) {
               const frame = captureFrame(video);
               release();
               setPhase('preparing');
@@ -161,7 +201,7 @@ export function useSmileCamera(onCapture: () => void) {
             }
             errors = 0;
           } catch {
-            since = smooth = 0;
+            since = smooth = smilingFrames = 0;
             if (++errors >= 3) return fail('The smile detector needs a fresh start. Try again or skip.');
           }
         }

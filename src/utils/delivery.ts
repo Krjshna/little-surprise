@@ -11,8 +11,7 @@ const listeners = new Set<() => void>();
 let state: State = 'not-requested';
 let pending: { id: string; blob: Blob } | undefined;
 let receipt = '';
-let answerId = '';
-let answerState: 'idle' | 'sending' | 'sent' | 'failed' = 'idle';
+let answerSubmitted = false;
 let expiry: number | undefined;
 
 function subscribe(listener: () => void) {
@@ -67,11 +66,11 @@ async function authorization() {
   return guestPass;
 }
 
-async function deliver(kind: Kind, id: string, jpeg?: string) {
+async function deliver(kind: Kind, id: string, payload: { jpeg?: string; answer?: string } = {}) {
   if (!sharingEnabled) return false;
   const pass = await authorization();
   if (!pass) return false;
-  const result = await post({ kind, id, invite: pass, jpeg });
+  const result = await post({ kind, id, invite: pass, ...payload });
   return result?.ok === true && result.kind === kind && result.id === id;
 }
 
@@ -97,7 +96,7 @@ export async function retry() {
   try {
     const jpeg = await encode(blob);
     update('uploading');
-    if (await deliver('photo', id, jpeg)) {
+    if (await deliver('photo', id, { jpeg })) {
       receipt = id;
       pending = undefined;
       update('stored');
@@ -107,16 +106,17 @@ export async function retry() {
   update('failed');
   expiry = window.setTimeout(dismissFailure, 15 * 60_000);
 }
-export function useAnswerState() {
-  return useSyncExternalStore(subscribe, () => answerState);
+export function canShareAnswer() {
+  return sharingEnabled && !answerSubmitted;
 }
-export async function shareAnswer() {
-  if (!sharingEnabled || answerState === 'sending' || answerState === 'sent') return;
-  answerId ||= crypto.randomUUID();
-  answerState = 'sending';
-  listeners.forEach(listener => listener());
-  answerState = await deliver('answer', answerId) ? 'sent' : 'failed';
-  listeners.forEach(listener => listener());
+export async function shareAnswer(answer: string) {
+  if (!canShareAnswer() || !/^[abcd]$/.test(answer)) return;
+  answerSubmitted = true;
+  const id = crypto.randomUUID();
+  if (!await deliver('answer', id, { answer })) {
+    // Retry the same approved choice with the same receipt ID, never a new notification.
+    await deliver('answer', id, { answer });
+  }
 }
 export function requestDeletion() {
   return receipt ? deliver('deletion', receipt) : Promise.resolve(false);
