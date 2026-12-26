@@ -8,6 +8,26 @@ import { story } from '../config/story';
 import type { SfxName } from '../config/music';
 import { useReducedMotion } from '../hooks/useReducedMotion';
 
+import { dismissFailure, requestDeletion, retry, useDelivery } from '../utils/delivery';
+
+function DeliveryOptions() {
+  const state = useDelivery();
+  const [request, setRequest] = useState<'idle' | 'sending' | 'sent' | 'error'>('idle');
+  if (state === 'failed') return (
+    <div className="delivery-note">
+      <p>Your smile mission is complete! 💗 But we couldn’t confirm your optional photo delivery.</p>
+      <button className="btn-secondary" onClick={retry}>Try Again 💌</button>
+      <button className="btn-text" onClick={dismissFailure}>Finish Anyway 😊</button>
+    </div>
+  );
+  if (state !== 'stored') return null;
+  if (request === 'sent') return <p role="status">Deletion request sent to Krishna.</p>;
+  return <button className="btn-text" disabled={request === 'sending'} onClick={async () => {
+    setRequest('sending');
+    setRequest(await requestDeletion() ? 'sent' : 'error');
+  }}>{request === 'error' ? 'Retry deletion request' : 'Ask Krishna to delete my shared photo'}</button>;
+}
+
 type FinalPhase = 'letter' | 'finale';
 type ExchangeStage = 'offer' | 'accepted' | 'wave';
 
@@ -159,12 +179,14 @@ export function FinalScene({
             <h2 className="finale-title">{text.finale.title}</h2>
             <p className="finale-line">{text.finale.line}</p>
 
+            <DeliveryOptions />
             <div className="finale-controls">
               <button
                 type="button"
                 className="btn-primary"
                 onClick={() => {
                   playSfx('pop');
+                  dismissFailure();
                   onReplay();
                 }}
               >

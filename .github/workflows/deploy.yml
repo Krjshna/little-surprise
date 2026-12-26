@@ -31,6 +31,8 @@ jobs:
         run: npm ci
 
       - name: Build
+        env:
+          VITE_SMILE_ENDPOINT: ${{ vars.VITE_SMILE_ENDPOINT }}
         run: npm run build
 
       - name: Configure Pages

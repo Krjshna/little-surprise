@@ -10,8 +10,10 @@ import type { SfxName } from '../config/music';
 
 export function WelcomeScene({
   onNext,
+  onOpen,
   playSfx,
 }: {
+  onOpen: () => void;
   onNext: () => void;
   playSfx: (name: SfxName) => void;
 }) {
@@ -21,9 +23,10 @@ export function WelcomeScene({
 
   const handleOpen = useCallback(() => {
     if (opening) return;
+    onOpen();
     setOpening(true);
     playSfx('open');
-  }, [opening, playSfx]);
+  }, [opening, onOpen, playSfx]);
 
   return (
     <section className="scene scene-welcome">

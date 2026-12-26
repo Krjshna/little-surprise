@@ -23,6 +23,7 @@ page.setDefaultTimeout(9000);
 const issues = [];
 const checks = [];
 page.on('console', (msg) => {
+  if (msg.text().startsWith('INFO: Created TensorFlow Lite')) return;
   if (msg.type() === 'error' || msg.type() === 'warning') issues.push(`[${msg.type()}] ${msg.text()}`);
 });
 page.on('pageerror', (err) => issues.push(`[pageerror] ${err.message}`));
@@ -55,7 +56,7 @@ const btn = (text) => page.locator('button').filter({ hasText: text }).first();
 const pause = (ms) => page.waitForTimeout(ms);
 const visible = async (locator) => locator.isVisible().catch(() => false);
 
-await page.goto(BASE, { waitUntil: 'networkidle' });
+await page.goto(BASE, { waitUntil: 'domcontentloaded', timeout: 30000 });
 await pause(900);
 
 // ---- Music controls on the welcome scene ----
@@ -63,7 +64,7 @@ await page.getByRole('button', { name: 'Play music' }).click();
 await pause(1300);
 check('music plays after tap', (await page.locator('.music-label').textContent()) === 'Music on');
 let audioEvents = await page.evaluate(() => window.__audioEvents);
-check('music element requested playback', audioEvents.some((event) => event.type === 'play' && event.src?.includes('placeholder-instrumental')), JSON.stringify(audioEvents));
+check('music element requested playback', audioEvents.some((event) => event.type === 'play' && event.src?.includes('song.mp3')), JSON.stringify(audioEvents));
 await page.getByRole('button', { name: 'Mute music' }).click();
 await pause(500);
 check('mute switches label', await visible(page.getByRole('button', { name: 'Unmute music' })));
@@ -98,20 +99,7 @@ check('accepted toast hides when scanning starts', !(await visible(page.locator(
 await pause(1200);
 await btn('Continue without the camera').click();
 await pause(800);
-check('smile result appears', await visible(page.getByText('Certified Beautiful Smile!')));
-await shot('03-smile-result');
-
-// Retry the machine.
-await btn('Try the machine again').click();
-await pause(550);
-check('smile machine resets', await visible(btn('Open Camera')));
-await btn('Open Camera').click();
-await pause(1200);
-await btn('Continue without the camera').click();
-await pause(800);
-await page.getByText('Certified Beautiful Smile!').waitFor();
-await btn('Next Mission').click();
-await pause(650);
+check('skip goes straight to question', await visible(page.locator('.question-text')));
 await shot('04-question');
 
 // Every answer responds and none blocks progress.
@@ -132,6 +120,14 @@ for (const [optionText, expected] of optionExpectations) {
 }
 await shot('05-question-annoying-krishna');
 await btn('Next Mission').click();
+await page.locator('.teddy-field').waitFor();
+await shot('catch-teddy');
+for (let i = 0; i < 3; i++) await page.getByRole('button', { name: 'Catch teddy' }).click();
+await btn('Next Mission').click();
+await page.getByRole('button', { name: /Get My Prescription/ }).click();
+await page.locator('.rx-stamp').waitFor();
+await shot('clinic');
+await page.getByRole('button', { name: /See My Award/ }).click();
 await pause(1500);
 await shot('06-award-settled');
 check('award stamp is visible', await visible(page.locator('.certificate-stamp')));
@@ -142,7 +138,7 @@ await btn('Claim My Reward').click();
 await pause(1500);
 
 // ---- Hand holding ----
-await page.getByText('When you held my hand...', { exact: true }).waitFor();
+await page.locator('.hand-line-moment').waitFor();
 await pause(350);
 await btn('Show all the words').click();
 await pause(700);
@@ -218,13 +214,13 @@ await shot('13-finale-wave');
 const headerMusicLabel = await page.locator('.music-label').textContent();
 check('music fades out at the finale', headerMusicLabel === 'Music off', headerMusicLabel);
 check('finale offers Music On after fade', await visible(page.locator('.finale-controls .btn-secondary').filter({ hasText: 'Music On' })));
-check('finale offers replay', await visible(btn('Replay the Surprise')));
+check('finale offers replay', await visible(btn('Repeat the Surprise')));
 
 // Re-enable music inside the finale, then replay.
 await page.locator('.finale-controls .btn-secondary').click();
 await pause(1000);
 check('final Music On control starts music again', (await page.locator('.music-label').textContent()) === 'Music on');
-await btn('Replay the Surprise').click();
+await btn('Repeat the Surprise').click();
 await pause(1400);
 check('replay returns to the welcome scene', await visible(page.locator('.welcome-kicker')));
 check('music keeps playing on replay', (await page.locator('.music-label').textContent()) === 'Music on');

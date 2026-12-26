@@ -9,8 +9,7 @@ import { useReducedMotion } from '../hooks/useReducedMotion';
 const text = story.handHolding;
 const HOLD_INDEX = text.lines.findIndex((line) => 'moment' in line && line.moment);
 
-// One line at a time, with a small pause after "When you held my hand...".
-const revealAt = [250, 1050, 2050, 3150, 5000, 6300, 7350, 8400, 9450, 10650];
+const revealAt = [250, 1150, 2350, 5350, 8400, 10600, 13200];
 
 export function HandHoldingScene({
   onNext,
@@ -72,7 +71,7 @@ export function HandHoldingScene({
   }, [onNext, playSfx]);
 
   return (
-    <section className={`scene scene-hand ${holding ? 'is-holding' : ''} ${finished ? 'is-finished' : ''}`}>
+    <section className={`scene scene-hand ${visibleCount === 4 ? 'is-slow' : ''} ${holding ? 'is-holding' : ''} ${finished ? 'is-finished' : ''}`}>
       <BackgroundMagic variant="soft" />
       <span className="hand-warmth" aria-hidden="true" />
 
@@ -80,7 +79,7 @@ export function HandHoldingScene({
         <div className="hand-bears" aria-hidden="true">
           <span className="hand-halo" />
           <span className="hand-bear hand-bear-left">
-            <TeddyBear variant="cream" pose="hold-right" expression="calm" />
+            <TeddyBear variant="cream" pose={visibleCount === 3 ? 'shy' : 'hold-right'} expression="calm" />
           </span>
           <span className="hand-bear hand-bear-right">
             <TeddyBear variant="pink" pose="hold-left" expression="calm" />

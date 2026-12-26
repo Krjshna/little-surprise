@@ -46,6 +46,7 @@ export type MosaicModel = {
   width: number;
   height: number;
   items: MosaicItem[];
+  ink: HTMLCanvasElement;
   wordCount: number;
 };
 
@@ -293,9 +294,7 @@ async function buildMosaicModel(): Promise<MosaicModel> {
   const H = Math.round(W * (image.naturalHeight / image.naturalWidth));
   const rand = mulberry32(0x5a4e494b);
 
-  // Low-resolution colour analysis. It holds enough information for word
-  // colours while keeping the heavier sampling loop very small.
-  const analysisWidth = 188;
+  const analysisWidth = image.naturalWidth;
   const analysisHeight = Math.max(1, Math.round(analysisWidth * (image.naturalHeight / image.naturalWidth)));
   const analysis = document.createElement('canvas');
   analysis.width = analysisWidth;
@@ -303,7 +302,8 @@ async function buildMosaicModel(): Promise<MosaicModel> {
   const analysisCtx = analysis.getContext('2d', { willReadFrequently: true });
   if (!analysisCtx) throw new Error('Canvas is not available in this browser.');
   analysisCtx.drawImage(image, 0, 0, analysisWidth, analysisHeight);
-  const pixels = analysisCtx.getImageData(0, 0, analysisWidth, analysisHeight).data;
+  const sample = analysisCtx.getImageData(0, 0, analysisWidth, analysisHeight);
+  const pixels = sample.data;
 
   const sampleAverage = (nx0: number, ny0: number, nx1: number, ny1: number): [number, number, number] => {
     const x0 = clamp(Math.floor(nx0 * analysisWidth), 0, analysisWidth - 1);
@@ -370,7 +370,7 @@ async function buildMosaicModel(): Promise<MosaicModel> {
       const text = nextToken();
       const width = measureWord(text);
       if (width > W * 0.34) continue; // avoid a rare single word crowding a row
-      if (x + width > W + 1.5) break;
+      if (x >= W) break;
 
       const sampleY0 = clamp((y - fontSize * 0.52) / H, 0, 1);
       const sampleY1 = clamp((y + fontSize * 0.52) / H, 0, 1);
@@ -477,7 +477,14 @@ async function buildMosaicModel(): Promise<MosaicModel> {
     item.startY = start.startY;
   }
 
+  // Compensate for the light paper visible through gaps in the type.
+  for (let i = 0; i < pixels.length; i += 4) {
+    for (let c = i; c < i + 3; c++) pixels[c] = (pixels[c] - 155) * 1.22 + 123;
+  }
+  analysisCtx.putImageData(sample, 0, 0);
+
   return {
+    ink: analysis,
     width: W,
     height: H,
     items,
@@ -529,6 +536,9 @@ export function drawMosaicItem(
       ctx.scale(overrideScale, overrideScale);
       ctx.fillText(item.text, 0, 0);
     } else {
+      ctx.strokeStyle = ctx.fillStyle;
+      ctx.lineWidth = 0.42;
+      ctx.strokeText(item.text, overrideX ?? item.x, overrideY ?? item.y);
       ctx.fillText(item.text, overrideX ?? item.x, overrideY ?? item.y);
     }
     ctx.restore();

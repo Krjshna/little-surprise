@@ -14,8 +14,10 @@ const text = story.portrait;
 
 export function PortraitScene({
   onNext,
+  onSketch,
   playSfx,
 }: {
+  onSketch: (active: boolean) => void;
   onNext: () => void;
   playSfx: (name: SfxName) => void;
 }) {
@@ -30,11 +32,13 @@ export function PortraitScene({
 
   const goToSketch = () => {
     playSfx('sparkle');
+    onSketch(true);
     setSubstep('sketch');
   };
 
   const goBack = () => {
     playSfx('pop');
+    onSketch(false);
     setSubstep('portrait');
   };
 
@@ -69,12 +73,7 @@ export function PortraitScene({
           )}
 
           {mosaic.status === 'error' && (
-            <div className="mosaic-loading mosaic-error" role="alert">
-              <p>Could not arrange the portrait in this browser.</p>
-              <button type="button" className="btn-primary" onClick={() => window.location.reload()}>
-                Try again
-              </button>
-            </div>
+            <img className="mosaic-fallback" src={asset('assets/images/word-portrait.webp')} alt="A portrait made of tiny words." />
           )}
 
           {mosaic.status === 'ready' && (
@@ -92,7 +91,7 @@ export function PortraitScene({
 
         <div className="portrait-footer">
           <AnimatePresence mode="wait">
-            {revealed && mosaic.status === 'ready' ? (
+            {reduced || revealed || mosaic.status === 'error' ? (
               <motion.button
                 key="next"
                 type="button"
@@ -123,7 +122,7 @@ export function PortraitScene({
         <p className="sr-only">
           This portrait is built from {mosaic.status === 'ready' ? mosaic.model.wordCount : 'many'} words. Two larger
           notes inside it read: “When you held my hand, I forgot all my stress for a moment.” and “I know that day I
-          wore saree, and you was looking at me. I still remember that.”
+          wore saree and you was just looking at me. I still remember that.”
         </p>
       </div>
 
@@ -139,6 +138,7 @@ export function PortraitScene({
               <Eye size={18} aria-hidden="true" /> {text.sketch.title}
             </motion.p>
 
+            <p className="sketch-subtitle">{text.sketch.subtitle}</p>
             <div className="sketch-frame">
               <span className="washi washi-sketch" aria-hidden="true" />
               <div className="sketch-photo">

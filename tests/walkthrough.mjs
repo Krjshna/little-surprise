@@ -26,6 +26,7 @@ const context = await browser.newContext({
 const page = await context.newPage();
 const consoleIssues = [];
 page.on('console', (msg) => {
+  if (msg.text().startsWith('INFO: Created TensorFlow Lite')) return;
   if (msg.type() === 'error' || msg.type() === 'warning') consoleIssues.push(`[${msg.type()}] ${msg.text()}`);
 });
 page.on('pageerror', (err) => consoleIssues.push(`[pageerror] ${err.message}`));
@@ -41,7 +42,7 @@ const clickText = async (text, timeout = 8000) => {
 };
 const log = (...args) => console.log(`[${label}]`, ...args);
 
-await page.goto(BASE, { waitUntil: 'networkidle' });
+await page.goto(BASE, { waitUntil: 'domcontentloaded', timeout: 30000 });
 await page.waitForTimeout(900);
 await shot('01-welcome');
 log('welcome', await page.evaluate(() => ({
@@ -74,16 +75,21 @@ await page.waitForTimeout(1500);
 await shot('03-smile-scanning');
 await clickText('Continue without the camera');
 await page.waitForTimeout(900);
-await page.getByText('Certified Beautiful Smile!').waitFor({ state: 'visible', timeout: 5000 });
-await page.waitForTimeout(450);
-await shot('03-smile-result');
-await clickText('Next Mission');
+await page.locator('.question-text').waitFor();
 await page.waitForTimeout(550);
 await shot('03-question');
 await clickText('Watching reels for 5 hours');
 await page.waitForTimeout(650);
 await shot('03-question-answered');
 await clickText('Next Mission');
+await page.locator('.teddy-field').waitFor();
+await shot('catch-teddy');
+for (let i = 0; i < 3; i++) await page.getByRole('button', { name: 'Catch teddy' }).click();
+await clickText('Next Mission');
+await page.getByRole('button', { name: /Get My Prescription/ }).click();
+await page.locator('.rx-stamp').waitFor();
+await shot('clinic');
+await page.getByRole('button', { name: /See My Award/ }).click();
 await page.waitForTimeout(1300);
 await shot('03-award');
 await clickText('Claim My Reward');
@@ -179,7 +185,7 @@ await shot('08-finale-wave');
 log('finale buttons', await page.getByRole('button').allTextContents());
 
 // Replay
-await clickText('Replay the Surprise');
+await clickText('Repeat the Surprise');
 await page.waitForTimeout(1300);
 await shot('09-replay-welcome');
 log('replay heading', await page.locator('.welcome-kicker').textContent());

@@ -8,6 +8,7 @@ import {
 import { motion } from 'motion/react';
 import { Maximize2, Minus, Plus } from 'lucide-react';
 import { mosaicSettings } from '../config/mosaicWords';
+import { asset } from '../utils/assets';
 import { story } from '../config/story';
 import {
   drawMosaicItem,
@@ -133,6 +134,16 @@ export function WordMosaic({
       ctx.textAlign = 'left';
       ctx.textBaseline = 'middle';
       ctx.font = WORD_FONT;
+      // Sample the original colours inside each glyph, including across long words.
+      // All spaces between letters show the paper.
+      const ink = ctx.createPattern(model.ink, 'no-repeat');
+      ink?.setTransform(new DOMMatrix().scale(model.width / model.ink.width, model.height / model.ink.height));
+      if (ink) ctx.fillStyle = ctx.strokeStyle = ink;
+      ctx.lineWidth = 0.42;
+      ctx.save();
+      ctx.beginPath();
+      ctx.rect(0, 0, model.width, model.height);
+      ctx.clip();
       for (const item of model.items) {
         if (item.kind !== 'word' || !isVisible(item)) continue;
         if (assembling) {
@@ -140,9 +151,11 @@ export function WordMosaic({
           if (progress < 1) continue;
         }
         ctx.globalAlpha = item.alpha;
-        ctx.fillStyle = item.color;
+        if (!ink) ctx.fillStyle = item.color;
+        if (ink && !assembling && totalZoom < 2.5) ctx.strokeText(item.text, item.x, item.y);
         ctx.fillText(item.text, item.x, item.y);
       }
+      ctx.restore();
 
       // Pass 2: words still flying to their places.
       if (assembling) {
@@ -240,6 +253,7 @@ export function WordMosaic({
     };
 
     resize();
+    if (!window.ResizeObserver) { setFailed(true); return; }
     const observer = new ResizeObserver(resize);
     observer.observe(wrap);
     window.addEventListener('orientationchange', resize);
@@ -544,11 +558,13 @@ export function WordMosaic({
 
   const text = story.portrait;
 
+  useEffect(() => {
+    if (failed) onRevealedRef.current?.(true);
+  }, [failed]);
+
   if (failed) {
     return (
-      <div className="mosaic-root mosaic-root-error" role="alert">
-        <p>This browser could not draw the word portrait. Please open the link in Chrome or Safari.</p>
-      </div>
+      <img className="mosaic-fallback" src={asset('assets/images/word-portrait.webp')} alt="A portrait made of tiny words." />
     );
   }
 

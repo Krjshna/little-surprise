@@ -24,19 +24,28 @@ export function useAudio(cue: MusicCueName) {
   const musicOnRef = useRef(false);
   const mutedRef = useRef(false);
   const targetVolumeRef = useRef(0);
-  const startedRef = useRef(false);
+  const chosen = useRef(false);
+  const gain = useRef<GainNode | null>(null);
 
   const [musicOn, setMusicOn] = useState(false);
   const [muted, setMuted] = useState(false);
 
   const ensureAudio = useCallback(() => {
     if (audioRef.current) return audioRef.current;
-    const audio = new Audio(asset(musicConfig.usingPlaceholder ? musicConfig.placeholderFile : musicConfig.licensedFile));
+    const audio = new Audio(asset(musicConfig.file));
     audio.preload = 'auto';
     audio.loop = true;
-    audio.volume = 0;
+    // iOS can ignore media-element volume. Use a gain node where available.
+    try {
+      const context = new AudioContext();
+      const node = context.createGain();
+      node.gain.value = 0;
+      context.createMediaElementSource(audio).connect(node).connect(context.destination);
+      gain.current = node;
+    } catch {
+      audio.volume = 0;
+    }
     audio.addEventListener('error', () => {
-      // A missing licensed file must never break the story.
       setMusicOn(false);
       musicOnRef.current = false;
     });
@@ -57,7 +66,7 @@ export function useAudio(cue: MusicCueName) {
       if (!audio) return;
       stopFadeLoop();
       fadeRef.current = {
-        from: audio.volume,
+        from: gain.current?.gain.value ?? audio.volume,
         to: clamp01(to),
         startedAt: performance.now(),
         duration: Math.max(1, duration),
@@ -71,7 +80,8 @@ export function useAudio(cue: MusicCueName) {
         // Smoothstep makes the level change gentle at both ends.
         const eased = progress * progress * (3 - 2 * progress);
         const volume = fade.from + (fade.to - fade.from) * eased;
-        current.volume = clamp01(volume);
+        if (gain.current) gain.current.gain.value = clamp01(volume);
+        else current.volume = clamp01(volume);
         if (progress < 1) {
           rafRef.current = requestAnimationFrame(tick);
         } else {
@@ -119,32 +129,11 @@ export function useAudio(cue: MusicCueName) {
   );
 
   const applyCue = useCallback(
-    (cueName: MusicCueName, forceRestart = false) => {
-      const audio = audioRef.current;
-      if (!audio || !musicOnRef.current) return;
-      const cue = musicConfig.cuePoints[cueName] as {
-        start?: number;
-        volume: number;
-        fadeMs?: number;
-        highlight?: boolean;
-      };
+    (cueName: MusicCueName) => {
+      if (!audioRef.current || !musicOnRef.current) return;
+      const cue = musicConfig.cuePoints[cueName];
       targetVolumeRef.current = mutedRef.current ? 0 : clamp01(cue.volume * musicConfig.maxVolume);
-      // Move to a cue point only when it is far from the current position.
-      // This avoids restarting the song on every small scene change.
-      if (typeof cue.start === 'number') {
-        const duration = Number.isFinite(audio.duration) ? audio.duration : 90;
-        const targetStart = Math.max(0, Math.min(cue.start, Math.max(0, duration - 2)));
-        const tooFar = forceRestart || !startedRef.current || Math.abs(audio.currentTime - targetStart) > 2.2;
-        if (tooFar) {
-          try {
-            audio.currentTime = targetStart;
-            startedRef.current = true;
-          } catch {
-            /* Metadata may not be ready yet; playback will continue from the start. */
-          }
-        }
-      }
-      runFade(targetVolumeRef.current, cue.fadeMs ?? musicConfig.fadeMs);
+      runFade(targetVolumeRef.current, cue.fadeMs);
     },
     [runFade],
   );
@@ -156,6 +145,7 @@ export function useAudio(cue: MusicCueName) {
   }, [cue, applyCue]);
 
   const toggleMusic = useCallback(async () => {
+    chosen.current = true;
     const audio = ensureAudio();
     if (musicOnRef.current) {
       musicOnRef.current = false;
@@ -169,12 +159,11 @@ export function useAudio(cue: MusicCueName) {
     // Start playing directly inside the user's tap.
     musicOnRef.current = true;
     setMusicOn(true);
-    const cueConfig = musicConfig.cuePoints[cue] as { volume: number };
-    targetVolumeRef.current = mutedRef.current ? 0 : Math.max(0.16, cueConfig.volume * musicConfig.maxVolume);
     try {
+      const context = gain.current?.context as AudioContext | undefined;
+      if (context) void context.resume().catch(() => {});
+      applyCue(cue);
       await audio.play();
-      startedRef.current = true;
-      applyCue(cue, false);
     } catch {
       musicOnRef.current = false;
       setMusicOn(false);
@@ -207,6 +196,7 @@ export function useAudio(cue: MusicCueName) {
   useEffect(() => {
     return () => {
       stopFadeLoop();
+      if (gain.current) void (gain.current.context as AudioContext).close();
       if (audioRef.current) {
         audioRef.current.pause();
         audioRef.current.src = '';
@@ -219,6 +209,7 @@ export function useAudio(cue: MusicCueName) {
     musicOn,
     muted,
     toggleMusic,
+    startOnOpen: () => { if (!chosen.current) void toggleMusic(); },
     toggleMute,
     playSfx,
     fadeOutMusic,

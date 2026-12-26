@@ -31,16 +31,18 @@ const TOTAL_SCENES = sceneCues.length;
 
 export default function App() {
   const [sceneIndex, setSceneIndex] = useState(0);
+  const [sketch, setSketch] = useState(false);
   const [replayKey, setReplayKey] = useState(0);
 
   const {
     musicOn,
     muted,
     toggleMusic,
+    startOnOpen,
     toggleMute,
     playSfx,
     fadeOutMusic,
-  } = useAudio(sceneCues[sceneIndex] ?? 'welcome');
+  } = useAudio(sceneIndex === 5 && sketch ? 'sketch' : sceneCues[sceneIndex] ?? 'welcome');
 
   const goTo = useCallback((index: number) => {
     setSceneIndex(Math.max(0, Math.min(TOTAL_SCENES - 1, index)));
@@ -48,6 +50,7 @@ export default function App() {
 
   const handleReplay = useCallback(() => {
     setSceneIndex(0);
+    setSketch(false);
     setReplayKey((value) => value + 1);
   }, []);
 
@@ -77,7 +80,7 @@ export default function App() {
   const renderScene = () => {
     switch (sceneIndex) {
       case 0:
-        return <WelcomeScene onNext={() => goTo(1)} playSfx={playSfx} />;
+        return <WelcomeScene onOpen={startOnOpen} onNext={() => goTo(1)} playSfx={playSfx} />;
       case 1:
         return <LetterScene onNext={() => goTo(2)} playSfx={playSfx} />;
       case 2:
@@ -87,7 +90,7 @@ export default function App() {
       case 4:
         return <MemoryScene onNext={() => goTo(5)} playSfx={playSfx} />;
       case 5:
-        return <PortraitScene onNext={() => goTo(6)} playSfx={playSfx} />;
+        return <PortraitScene onSketch={setSketch} onNext={() => goTo(6)} playSfx={playSfx} />;
       case 6:
         return <GiftScene onNext={() => goTo(7)} playSfx={playSfx} />;
       case 7:

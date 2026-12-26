@@ -1,144 +1,158 @@
 import { useCallback, useEffect, useRef, useState } from 'react';
 import type { FaceLandmarker } from '@mediapipe/tasks-vision';
+import { asset } from '../utils/assets';
+import { captureFrame, compressPhoto } from '../utils/snapshot';
 
-export type SmileCameraStatus = 'off' | 'starting' | 'live' | 'error';
+type Phase = 'idle' | 'opening' | 'loading' | 'live' | 'preparing' | 'done' | 'error';
+const absolute = (path: string) => new URL(asset(path), document.baseURI).href;
 
-/** The smile rating always shows a friendly number between 70 and 100. */
-export const SMILE_MIN = 70;
-export const SMILE_MAX = 100;
-/** The rating the mission needs. */
-export const SMILE_TARGET = 85;
-/** How long the smile must hold before the mission passes. */
-const HOLD_MS = 900;
-const SMOOTHING = 0.4;
+async function createDetector() {
+  const { FaceLandmarker, FilesetResolver } = await import('@mediapipe/tasks-vision');
+  const files = await FilesetResolver.forVisionTasks(absolute('mediapipe/wasm'));
+  return FaceLandmarker.createFromOptions(files, {
+    baseOptions: { modelAssetPath: absolute('assets/models/face_landmarker.task'), delegate: 'CPU' },
+    runningMode: 'VIDEO',
+    numFaces: 1,
+    outputFaceBlendshapes: true,
+  });
+}
 
-const WASM_DIR = `${import.meta.env.BASE_URL}mediapipe/wasm`;
-const MODEL_URL = `${import.meta.env.BASE_URL}assets/models/face_landmarker.task`;
-
-/**
- * Opens the front camera and rates the smile from 70 to 100.
- * The picture never leaves the device: frames go to the local model only.
- */
-export function useSmileCamera(onReach: () => void) {
-  const videoRef = useRef<HTMLVideoElement | null>(null);
-  const streamRef = useRef<MediaStream | null>(null);
-  const landmarkerRef = useRef<FaceLandmarker | null>(null);
-  const rafRef = useRef(0);
-  const lastTimeRef = useRef(-1);
-  const lastRunRef = useRef(0);
-  const smoothRef = useRef(0);
-  const holdStartRef = useRef(0);
-  const reachedRef = useRef(false);
-  const onReachRef = useRef(onReach);
-
-  const [status, setStatus] = useState<SmileCameraStatus>('off');
-  const [score, setScore] = useState(0);
-  const [faceFound, setFaceFound] = useState(false);
+export function useSmileCamera(onCapture: () => void) {
+  const videoRef = useRef<HTMLVideoElement>(null);
+  const session = useRef<AbortController | null>(null);
+  const [phase, setPhase] = useState<Phase>('idle');
+  const [error, setError] = useState('');
+  const [face, setFace] = useState(false);
   const [progress, setProgress] = useState(0);
-
-  onReachRef.current = onReach;
-
-  const stopCamera = useCallback(() => {
-    if (rafRef.current) window.cancelAnimationFrame(rafRef.current);
-    rafRef.current = 0;
-    holdStartRef.current = 0;
-    reachedRef.current = false;
-    smoothRef.current = 0;
-    lastTimeRef.current = -1;
-    streamRef.current?.getTracks().forEach((track) => track.stop());
-    streamRef.current = null;
-    landmarkerRef.current?.close();
-    landmarkerRef.current = null;
-    const video = videoRef.current;
-    if (video) video.srcObject = null;
-    setFaceFound(false);
-    setProgress(0);
-    setScore(0);
+  const [photo, setPhoto] = useState<Blob | null>(null);
+  const stop = useCallback(() => {
+    session.current?.abort();
+    session.current = null;
   }, []);
+  useEffect(() => stop, [stop]);
 
-  const loop = useCallback(() => {
+  async function start() {
+    stop();
     const video = videoRef.current;
-    const landmarker = landmarkerRef.current;
-    if (!video || !landmarker) return;
-
-    const now = performance.now();
-    if (video.currentTime !== lastTimeRef.current && now - lastRunRef.current > 110) {
-      lastTimeRef.current = video.currentTime;
-      lastRunRef.current = now;
-      try {
-        const result = landmarker.detectForVideo(video, now);
-        const shapes = result.faceBlendshapes?.[0]?.categories ?? [];
-        const hasFace = (result.faceLandmarks?.length ?? 0) > 0;
-        setFaceFound(hasFace);
-
-        if (hasFace && shapes.length) {
-          const value = (name: string) =>
-            shapes.find((shape) => shape.categoryName === name)?.score ?? 0;
-          const raw = Math.min(1, Math.max(0, (value('mouthSmileLeft') + value('mouthSmileRight')) / 2));
-          smoothRef.current = smoothRef.current * (1 - SMOOTHING) + raw * SMOOTHING;
-          const next = Math.round(SMILE_MIN + smoothRef.current * (SMILE_MAX - SMILE_MIN));
-          setScore(next);
-
-          if (next >= SMILE_TARGET) {
-            if (!holdStartRef.current) holdStartRef.current = now;
-            const held = now - holdStartRef.current;
-            setProgress(Math.min(1, held / HOLD_MS));
-            if (held >= HOLD_MS && !reachedRef.current) {
-              reachedRef.current = true;
-              onReachRef.current();
+    if (!video) return;
+    const controller = new AbortController();
+    session.current = controller;
+    const { signal } = controller;
+    setPhase('opening');
+    setPhoto(null);
+    setFace(false);
+    setProgress(0);
+    let detector: FaceLandmarker | undefined;
+    let stream: MediaStream | undefined;
+    let animation = 0;
+    let timer = 0;
+    function release() {
+      clearTimeout(timer);
+      cancelAnimationFrame(animation);
+      stream?.getTracks().forEach(track => track.stop());
+      stream = undefined;
+      if (video) video.srcObject = null;
+      detector?.close();
+      detector = undefined;
+    }
+    signal.addEventListener('abort', release, { once: true });
+    function fail(reason: string) {
+      if (signal.aborted) return;
+      stop();
+      setError(reason);
+      setPhase('error');
+    }
+    const interrupted = () => fail('The camera paused. Try again when you’re ready.');
+    function watchFrames() {
+      clearTimeout(timer);
+      timer = window.setTimeout(interrupted, 6500);
+    }
+    try {
+      if (!isSecureContext || !navigator.mediaDevices?.getUserMedia) {
+        return fail('Open this link in Chrome or Safari to use the camera.');
+      }
+      stream = await navigator.mediaDevices.getUserMedia({
+        audio: false,
+        video: { facingMode: { ideal: 'user' }, width: { ideal: 1280 }, height: { ideal: 960 } },
+      });
+      if (signal.aborted) {
+        stream.getTracks().forEach(track => track.stop());
+        return;
+      }
+      const track = stream.getVideoTracks()[0];
+      track.addEventListener('ended', interrupted, { signal });
+      window.addEventListener('pagehide', interrupted, { signal });
+      document.addEventListener('visibilitychange', () => {
+        if (document.hidden && stream) interrupted();
+      }, { signal });
+      video.srcObject = stream;
+      watchFrames();
+      await video.play();
+      if (signal.aborted) return;
+      clearTimeout(timer);
+      setPhase('loading');
+      timer = window.setTimeout(() => fail('The smile detector took too long to load. Try again or skip.'), 45000);
+      const model = await createDetector();
+      if (signal.aborted) {
+        model.close();
+        return;
+      }
+      detector = model;
+      setPhase('live');
+      watchFrames();
+      let lastFrame = -1;
+      let lastRun = 0;
+      let smooth = 0;
+      let since = 0;
+      let errors = 0;
+      const scan = (now: number) => {
+        if (signal.aborted || !detector) return;
+        if (video.readyState >= 2 && video.currentTime !== lastFrame && now - lastRun >= 110) {
+          if (now - lastRun > 450) since = smooth = 0;
+          lastFrame = video.currentTime;
+          lastRun = now;
+          watchFrames();
+          try {
+            const result = detector.detectForVideo(video, now);
+            const shapes = result.faceBlendshapes[0]?.categories;
+            const score = (side: string) => shapes?.find(s => s.categoryName === 'mouthSmile' + side)?.score ?? 0;
+            const raw = (score('Left') + score('Right')) / 2;
+            setFace(Boolean(shapes?.length));
+            smooth = shapes?.length ? smooth * 0.55 + raw * 0.45 : 0;
+            since = smooth >= 0.36 && raw >= 0.24 ? since || now : 0;
+            const held = since ? now - since : 0;
+            setProgress(Math.min(1, held / 1000));
+            if (held >= 1000) {
+              const frame = captureFrame(video);
+              release();
+              setPhase('preparing');
+              void compressPhoto(frame).then(blob => {
+                if (signal.aborted) return;
+                stop();
+                setPhoto(blob);
+                setPhase('done');
+                onCapture();
+              }).catch(() => fail('The photo didn’t come out. Try another smile?'));
+              return;
             }
-          } else {
-            holdStartRef.current = 0;
-            setProgress(0);
+            errors = 0;
+          } catch {
+            since = smooth = 0;
+            if (++errors >= 3) return fail('The smile detector needs a fresh start. Try again or skip.');
           }
-        } else {
-          setScore(0);
-          holdStartRef.current = 0;
-          setProgress(0);
         }
-      } catch {
-        // A single bad frame must never stop the scan.
+        animation = requestAnimationFrame(scan);
+      };
+      animation = requestAnimationFrame(scan);
+    } catch (reason) {
+      if (reason instanceof DOMException && reason.name === 'NotAllowedError') {
+        fail('Camera access is off. You can allow it in site settings or skip.');
+      } else if (!stream) {
+        fail('Camera unavailable. Close other camera apps and try again, or skip.');
+      } else {
+        fail('The smile detector couldn’t start. Check your connection or skip this mission.');
       }
     }
-
-    rafRef.current = window.requestAnimationFrame(loop);
-  }, []);
-
-  const start = useCallback(async () => {
-    if (streamRef.current) return;
-    setStatus('starting');
-    try {
-      if (!navigator.mediaDevices?.getUserMedia) throw new Error('unsupported');
-      const stream = await navigator.mediaDevices.getUserMedia({
-        audio: false,
-        video: { facingMode: 'user', width: { ideal: 640 }, height: { ideal: 480 } },
-      });
-      streamRef.current = stream;
-      const video = videoRef.current;
-      if (!video) throw new Error('missing-video');
-      video.srcObject = stream;
-      await video.play();
-
-      const { FaceLandmarker: Landmarker, FilesetResolver } = await import(
-        '@mediapipe/tasks-vision'
-      );
-      const fileset = await FilesetResolver.forVisionTasks(WASM_DIR);
-      landmarkerRef.current = await Landmarker.createFromOptions(fileset, {
-        baseOptions: { modelAssetPath: MODEL_URL, delegate: 'CPU' },
-        runningMode: 'VIDEO',
-        numFaces: 1,
-        outputFaceBlendshapes: true,
-      });
-
-      setStatus('live');
-      rafRef.current = window.requestAnimationFrame(loop);
-    } catch {
-      stopCamera();
-      setStatus('error');
-    }
-  }, [loop, stopCamera]);
-
-  useEffect(() => stopCamera, [stopCamera]);
-
-  return { videoRef, status, score, faceFound, progress, start, stop: stopCamera };
+  }
+  return { videoRef, start, stop, phase, error, face, progress, photo };
 }
