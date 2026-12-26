@@ -1,7 +1,7 @@
 import { useEffect, useState } from 'react';
 import { ScanFace } from 'lucide-react';
 import { useSmileCamera } from '../hooks/useSmileCamera';
-import { approve, decline, invited, useDelivery } from '../utils/delivery';
+import { approve, decline, sharingEnabled, useDelivery } from '../utils/delivery';
 import { TeddyBear } from './TeddyBear';
 import { story } from '../config/story';
 
@@ -13,7 +13,7 @@ export function SmileMission({ onStart, onCapture, next }: {
   const camera = useSmileCamera(onCapture);
   const { phase, photo, progress, face } = camera;
   const state = useDelivery();
-  const offer = invited && state === 'not-requested';
+  const offer = sharingEnabled && state === 'not-requested';
   const [url, setUrl] = useState('');
   useEffect(() => {
     if (!photo) return;
@@ -54,7 +54,7 @@ export function SmileMission({ onStart, onCapture, next }: {
           <strong>Warning! This smile is dangerously cute 😂</strong>
           {offer ? (
             <>
-              <p>Would you like to share this photo with Krishna?</p>
+              <p>Would you like to share this smile with Krishna? 💌</p>
               <small>Only if you say yes, it’ll be saved privately in Krishna’s Google Drive for him to view.</small>
               <button className="btn-primary btn-wide" onClick={() => { approve(photo); next(); }}>Yes, send my smile 💗</button>
               <button className="btn-secondary btn-wide" onClick={() => { decline(); next(); }}>No, keep it mine 😜</button>

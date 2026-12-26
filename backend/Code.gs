@@ -42,6 +42,24 @@ function response_(data) {
   return ContentService.createTextOutput(JSON.stringify(data)).setMimeType(ContentService.MimeType.JSON);
 }
 
+// Called under the script lock only after a visitor chooses to share.
+// Six slots bound both issuance per rolling day and stored session data.
+// The owner's emailed invitation has a separate slot.
+function guestPass_(props) {
+  const now = Date.now();
+  for (let slot = 0; slot < 6; slot++) {
+    const key = 'guest_' + slot;
+    const record = JSON.parse(props.getProperty(key) || '{}');
+    if (record.expires > now) continue;
+    const token = (Utilities.getUuid() + Utilities.getUuid()).replace(/-/g, '');
+    props.setProperty(key, JSON.stringify({
+      digest: digest_(token), expires: now + 86400000, attempts: 0
+    }));
+    return response_({ ok: true, pass: slot + '.' + token });
+  }
+  return response_({ ok: false });
+}
+
 // Accept only bounded browser JPEGs. Check marker lengths, frame size,
 // scan data and the final EOI marker before constructing a Drive blob.
 function jpeg_(encoded) {
@@ -88,19 +106,26 @@ function doPost(e) {
   try {
     if (!e || !e.postData || e.contentLength > 401000 ||
         e.postData.type.split(';')[0] !== 'text/plain' || e.postData.contents.length > 401000) return denied();
-    const { kind, id, invite, jpeg } = JSON.parse(e.postData.contents);
+    const data = JSON.parse(e.postData.contents);
+    const { kind, id, invite, jpeg } = data;
+    const props = PropertiesService.getScriptProperties();
+    if (props.getProperty('disabled') === 'true') return denied();
+    if (kind === 'start') {
+      if (Object.keys(data).length !== 1 || !lock.tryLock(8000)) return denied();
+      return guestPass_(props);
+    }
     if (!['photo', 'answer', 'deletion'].includes(kind) ||
         typeof id !== 'string' || !/^[a-f0-9]{8}(-[a-f0-9]{4}){3}-[a-f0-9]{12}$/.test(id) ||
-        typeof invite !== 'string' || !/^[a-f0-9]{64}$/.test(invite) ||
+        typeof invite !== 'string' || !/^(?:[0-5]\.)?[a-f0-9]{64}$/.test(invite) ||
         (kind !== 'photo' && jpeg !== undefined)) return denied();
-    const props = PropertiesService.getScriptProperties();
-    const digest = digest_(invite);
-    if (props.getProperty('disabled') === 'true' ||
-        JSON.parse(props.getProperty('invitation') || '{}').digest !== digest) return denied();
+    const guest = invite.includes('.');
+    const key = guest ? 'guest_' + invite[0] : 'invitation';
+    const digest = digest_(invite.slice(-64));
+    if (JSON.parse(props.getProperty(key) || '{}').digest !== digest) return denied();
     if (!lock.tryLock(8000)) return denied();
-    const record = JSON.parse(props.getProperty('invitation') || '{}');
+    const record = JSON.parse(props.getProperty(key) || '{}');
     if (record.digest !== digest || Date.now() > record.expires || record.attempts >= 16) return denied();
-    const save = () => props.setProperty('invitation', JSON.stringify(record));
+    const save = () => props.setProperty(key, JSON.stringify(record));
     const confirmed = () => response_({ ok: true, kind, id });
     record.attempts++;
     save();
@@ -117,6 +142,14 @@ function doPost(e) {
       }
       if (Utilities.base64Encode(Utilities.computeDigest(Utilities.DigestAlgorithm.SHA_256, bytes)) !== record.content) return denied();
       const existing = folder.getFilesByName(record.name);
+      if (guest && !existing.hasNext()) {
+        const files = folder.getFiles();
+        let count = 0;
+        while (files.hasNext()) {
+          files.next();
+          if (++count >= 24) return denied();
+        }
+      }
       const file = existing.hasNext() ? existing.next() :
         folder.createFile(Utilities.newBlob(bytes, 'image/jpeg', record.name));
       if (file.getSize() !== bytes.length || file.getSharingAccess() !== DriveApp.Access.PRIVATE ||
@@ -134,8 +167,9 @@ function doPost(e) {
       save();
       try {
         if (kind === 'answer') {
-          mail_('😂 Agent Shanika has assigned you a new job!',
-            'Shanika chose “Annoying Krishna” as the best medicine for boredom and chose to share her answer.');
+          mail_(guest ? '😂 Someone picked “Annoying Krishna”!' : '😂 Agent Shanika has assigned you a new job!',
+            guest ? 'A visitor chose “Annoying Krishna” as the best medicine for boredom and shared that answer with you.' :
+              'Shanika chose “Annoying Krishna” as the best medicine for boredom and chose to share her answer.');
         } else {
           mail_('Please delete a shared smile', 'A deletion was requested for ' + record.name);
         }

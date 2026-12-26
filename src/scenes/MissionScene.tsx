@@ -9,7 +9,7 @@ import type { SfxName } from '../config/music';
 import { warmDetector, discardWarmDetector } from '../hooks/useSmileCamera';
 import { SmileMission } from '../components/SmileMission';
 import { CatchTeddy, Progress, TeddyClinic } from '../components/ExtraMissions';
-import { canSendAnswer, shareAnswer } from '../utils/delivery';
+import { sharingEnabled, shareAnswer, useAnswerState } from '../utils/delivery';
 import { useReducedMotion } from '../hooks/useReducedMotion';
 
 type MissionStep = 'intro' | 'smile' | 'question' | 'catch' | 'clinic' | 'award';
@@ -33,7 +33,7 @@ export function MissionScene({
 }) {
   const reduced = useReducedMotion();
   const [step, setStep] = useState<MissionStep>('intro');
-  const [offerNews, setOfferNews] = useState(canSendAnswer);
+  const answerState = useAnswerState();
   const [selected, setSelected] = useState<string | null>(null);
   const [toast, setToast] = useState(false);
   const [awardEntered, setAwardEntered] = useState(0);
@@ -304,13 +304,18 @@ export function MissionScene({
                   animate={{ opacity: 1, y: 0 }}
                   transition={{ delay: 0.14, duration: 0.28 }}
                 >
-                  {selected === 'd' && offerNews && (
-                    <div className="news-choice">
-                      <p>Should we officially inform Krishna about his new job? 😂</p>
-                      <button className="btn-secondary" onClick={() => {
-                        shareAnswer();
-                        setOfferNews(false);
-                      }}>Send him the news 💌</button>
+                  {selected === 'd' && sharingEnabled && (
+                    <div className="news-choice" aria-live="polite">
+                      {answerState === 'sent' ? <p>Krishna’s been notified! 💌</p> :
+                        answerState === 'sending' ? <p>Sending your answer to Krishna…</p> : (
+                          <>
+                            <p>{answerState === 'failed' ? 'Couldn’t confirm delivery. Try again?' :
+                              'Should we officially inform Krishna about his new job? 😂'}</p>
+                            <button className="btn-secondary" onClick={shareAnswer}>
+                              {answerState === 'failed' ? 'Retry sending my answer 💌' : 'Send him the news 💌'}
+                            </button>
+                          </>
+                        )}
                     </div>
                   )}
                   <div className="mission-actions-row">

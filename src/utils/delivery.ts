@@ -4,15 +4,15 @@ type State = 'not-requested' | 'declined' | 'preparing' | 'uploading' | 'stored'
 type Kind = 'photo' | 'answer' | 'deletion';
 const endpoint = import.meta.env.VITE_SMILE_ENDPOINT ?? '';
 const invite = new URLSearchParams(location.hash.slice(1)).get('invite') ?? '';
-export const invited = /^https:\/\/script\.google\.com\/macros\/s\/[\w-]+\/exec$/.test(endpoint)
-  && /^[a-f0-9]{64}$/.test(invite);
+export const sharingEnabled = /^https:\/\/script\.google\.com\/macros\/s\/[\w-]+\/exec$/.test(endpoint);
 if (invite) history.replaceState(history.state, '', location.pathname + location.search);
 
 const listeners = new Set<() => void>();
 let state: State = 'not-requested';
 let pending: { id: string; blob: Blob } | undefined;
 let receipt = '';
-let sentAnswer = false;
+let answerId = '';
+let answerState: 'idle' | 'sending' | 'sent' | 'failed' = 'idle';
 let expiry: number | undefined;
 
 function subscribe(listener: () => void) {
@@ -36,25 +36,43 @@ function encode(blob: Blob) {
   });
 }
 
-async function deliver(kind: Kind, id: string, jpeg?: string) {
-  if (!invited) return false;
+async function post(body: object) {
   const controller = new AbortController();
   const timeout = window.setTimeout(() => controller.abort(), 30000);
   try {
     const response = await fetch(endpoint, {
       method: 'POST', credentials: 'omit', referrerPolicy: 'no-referrer',
       headers: { 'Content-Type': 'text/plain;charset=UTF-8' },
-      body: JSON.stringify({ kind, id, invite, jpeg }),
+      body: JSON.stringify(body),
       signal: controller.signal,
     });
-    if (!response.ok) return false;
-    const result = await response.json();
-    return result.ok === true && result.kind === kind && result.id === id;
+    return response.ok ? await response.json() : null;
   } catch {
-    return false;
+    return null;
   } finally {
     clearTimeout(timeout);
   }
+}
+
+// Only start a session on an explicit send. Concurrent photo and answer
+// requests share a single pass, kept in memory for retries and deletion.
+let guestPass: Promise<string> | undefined;
+async function authorization() {
+  if (/^[a-f0-9]{64}$/.test(invite)) return invite;
+  guestPass ??= post({ kind: 'start' }).then(result => {
+    if (result?.ok === true && /^[0-5]\.[a-f0-9]{64}$/.test(result.pass)) return result.pass as string;
+    guestPass = undefined;
+    return '';
+  });
+  return guestPass;
+}
+
+async function deliver(kind: Kind, id: string, jpeg?: string) {
+  if (!sharingEnabled) return false;
+  const pass = await authorization();
+  if (!pass) return false;
+  const result = await post({ kind, id, invite: pass, jpeg });
+  return result?.ok === true && result.kind === kind && result.id === id;
 }
 
 export function decline() {
@@ -67,7 +85,7 @@ export function dismissFailure() {
   update('not-requested');
 }
 export function approve(blob: Blob) {
-  if (!invited || pending || receipt) return;
+  if (!sharingEnabled || pending || receipt) return;
   pending = { id: crypto.randomUUID(), blob };
   void retry();
 }
@@ -89,13 +107,16 @@ export async function retry() {
   update('failed');
   expiry = window.setTimeout(dismissFailure, 15 * 60_000);
 }
-export function canSendAnswer() {
-  return invited && !sentAnswer;
+export function useAnswerState() {
+  return useSyncExternalStore(subscribe, () => answerState);
 }
-export function shareAnswer() {
-  if (!canSendAnswer()) return;
-  sentAnswer = true;
-  void deliver('answer', crypto.randomUUID());
+export async function shareAnswer() {
+  if (!sharingEnabled || answerState === 'sending' || answerState === 'sent') return;
+  answerId ||= crypto.randomUUID();
+  answerState = 'sending';
+  listeners.forEach(listener => listener());
+  answerState = await deliver('answer', answerId) ? 'sent' : 'failed';
+  listeners.forEach(listener => listener());
 }
 export function requestDeletion() {
   return receipt ? deliver('deletion', receipt) : Promise.resolve(false);
