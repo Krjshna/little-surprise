@@ -29,7 +29,7 @@ export function SmileMission({ onStart, onCapture, next }: {
   const active = phase === 'opening' || phase === 'loading' || phase === 'live';
   const hints = {
     opening: 'Allow camera access when you’re ready.',
-    loading: 'Waking up the smile machine…',
+    loading: 'Waking up the smile machine… The first visit can take a little longer.',
     live: !face ? 'Look straight at the camera 😊' : progress ? 'Hold that smile…' : 'Show me that smile! 🥹',
     preparing: 'Smile detected! 💗',
     error: camera.error,

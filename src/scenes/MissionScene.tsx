@@ -6,6 +6,7 @@ import { Confetti } from '../components/Confetti';
 import { TeddyBear } from '../components/TeddyBear';
 import { story } from '../config/story';
 import type { SfxName } from '../config/music';
+import { warmDetector, discardWarmDetector } from '../hooks/useSmileCamera';
 import { SmileMission } from '../components/SmileMission';
 import { CatchTeddy, Progress, TeddyClinic } from '../components/ExtraMissions';
 import { canSendAnswer, shareAnswer } from '../utils/delivery';
@@ -65,6 +66,13 @@ export function MissionScene({
   }, []);
 
   useEffect(() => clearTimers, [clearTimers]);
+  useEffect(() => {
+    const timer = window.setTimeout(warmDetector, 100);
+    return () => {
+      clearTimeout(timer);
+      discardWarmDetector();
+    };
+  }, []);
   const acceptMission = useCallback(() => {
     clearTimers();
     setStep('smile');
@@ -83,6 +91,7 @@ export function MissionScene({
 
   const goToQuestion = useCallback(() => {
     clearTimers();
+    discardWarmDetector();
     setStep('question');
     setSelected(null);
     setToast(false);

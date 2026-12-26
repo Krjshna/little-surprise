@@ -32,6 +32,9 @@ const context = await browser.newContext({
 });
 const page = await context.newPage();
 const issues = [];
+page.on('response', response => {
+  if (/wasm|landmarker|vision_bundle/.test(response.url())) console.log(response.status(), response.url());
+});
 const posts = [];
 page.on('request', request => { if (request.method() === 'POST') posts.push(request.url()); });
 page.on('console', (msg) => {
@@ -51,7 +54,7 @@ await page.waitForFunction(() => document.querySelector('video')?.srcObject?.act
 const handle = await page.evaluateHandle(() => document.querySelector('video').srcObject);
 
 const photo = page.locator('img.snapshot');
-await photo.waitFor({ timeout: 60000 });
+await photo.waitFor({ timeout: 165000 });
 const details = await photo.evaluate(async img => {
   await img.decode();
   const blob = await (await fetch(img.src)).blob();
@@ -62,7 +65,7 @@ console.log('Local snapshot', details);
 if (!details[0] || !details[1] || details[2] !== 'image/jpeg' || details[3] > 300000) throw Error('Bad photo');
 await btn('Retake photo').click();
 await page.locator('video').waitFor({ state: 'visible' });
-await photo.waitFor({ timeout: 60000 });
+await photo.waitFor({ timeout: 165000 });
 await btn('Next Mission').click();
 await page.getByText('What is the best medicine for boredom?').waitFor();
 if (await photo.count() || issues.length || posts.length) throw Error(JSON.stringify({issues, posts}));

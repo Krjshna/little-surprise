@@ -7,14 +7,36 @@ type Phase = 'idle' | 'opening' | 'loading' | 'live' | 'preparing' | 'done' | 'e
 const absolute = (path: string) => new URL(asset(path), document.baseURI).href;
 
 async function createDetector() {
-  const { FaceLandmarker, FilesetResolver } = await import('@mediapipe/tasks-vision');
+  // Download the model alongside the runtime, instead of waiting for WASM
+  // compilation before the browser can start the model request.
+  const model = fetch(absolute('assets/models/face_landmarker.task')).then(async response => {
+    if (!response.ok) throw new Error('Model unavailable');
+    return new Uint8Array(await response.arrayBuffer());
+  });
+  const [{ FaceLandmarker, FilesetResolver }, modelAssetBuffer] = await Promise.all([
+    import('@mediapipe/tasks-vision'), model,
+  ]);
   const files = await FilesetResolver.forVisionTasks(absolute('mediapipe/wasm'));
   return FaceLandmarker.createFromOptions(files, {
-    baseOptions: { modelAssetPath: absolute('assets/models/face_landmarker.task'), delegate: 'CPU' },
+    baseOptions: { modelAssetBuffer, delegate: 'CPU' },
     runningMode: 'VIDEO',
     numFaces: 1,
     outputFaceBlendshapes: true,
   });
+}
+
+// Start the local runtime during the briefing. No media device is opened here.
+let warming: Promise<FaceLandmarker> | undefined;
+export function warmDetector() {
+  if (warming) return;
+  const pending = createDetector();
+  warming = pending;
+  void pending.catch(() => { if (warming === pending) warming = undefined; });
+}
+export function discardWarmDetector() {
+  const pending = warming;
+  warming = undefined;
+  void pending?.then(model => model.close(), () => {});
 }
 
 export function useSmileCamera(onCapture: () => void) {
@@ -91,8 +113,10 @@ export function useSmileCamera(onCapture: () => void) {
       if (signal.aborted) return;
       clearTimeout(timer);
       setPhase('loading');
-      timer = window.setTimeout(() => fail('The smile detector took too long to load. Try again or skip.'), 45000);
-      const model = await createDetector();
+      timer = window.setTimeout(() => fail('The smile detector took too long to load. Try again or skip.'), 150000);
+      const pending = warming ?? createDetector();
+      warming = undefined;
+      const model = await pending;
       if (signal.aborted) {
         model.close();
         return;
