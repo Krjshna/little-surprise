@@ -3,8 +3,66 @@ import type { FaceLandmarker } from '@mediapipe/tasks-vision';
 import { asset } from '../utils/assets';
 import { captureFrame, compressPhoto } from '../utils/snapshot';
 
-type Phase = 'idle' | 'opening' | 'loading' | 'live' | 'preparing' | 'done' | 'error';
+type Phase = 'idle' | 'opening' | 'loading' | 'live' | 'manual' | 'preparing' | 'done' | 'error';
 const absolute = (path: string) => new URL(asset(path), document.baseURI).href;
+
+type Detection = ReturnType<FaceLandmarker['detectForVideo']>;
+type Score = { kind: 'smile' | 'steady'; points: number };
+
+// No model is needed for this bonus. Compare two tiny frames on the device
+// and retain only the running average once the shutter is pressed.
+function watchSteadiness(video: HTMLVideoElement, report: (score: Score) => void) {
+  const sample = document.createElement('canvas');
+  sample.width = 32;
+  sample.height = 24;
+  const ctx = sample.getContext('2d', { willReadFrequently: true });
+  if (!ctx) return;
+  let previous: Uint8ClampedArray | undefined;
+  let average: number | undefined;
+  const check = () => {
+    if (video.readyState < 2) return;
+    ctx.drawImage(video, 0, 0, sample.width, sample.height);
+    const pixels = ctx.getImageData(0, 0, sample.width, sample.height).data;
+    if (previous) {
+      let change = 0;
+      for (let i = 0; i < pixels.length; i += 4) {
+        change += Math.abs(pixels[i + 1] - previous[i + 1]);
+      }
+      const motion = change / (sample.width * sample.height);
+      average = average === undefined ? motion : 0.65 * average + 0.35 * motion;
+      report({ kind: 'steady', points: Math.max(1, 10 - Math.round(average / 4)) });
+    }
+    previous = pixels;
+  };
+  check();
+  return window.setInterval(check, 200);
+}
+
+// Signed lift of the mouth corners relative to the upper lip, expressed in
+// mouth widths. Using the line through both corners compensates for head tilt.
+function smileSignal(result: Detection, width: number, height: number) {
+  const points = result.faceLandmarks?.[0];
+  const a = points?.[61], b = points?.[291], lip = points?.[13];
+  if (!a || !b || !lip) return null;
+  const dx = (b.x - a.x) * width;
+  const dy = (b.y - a.y) * height;
+  const span = dx * dx + dy * dy;
+  if (span < 12 * 12) return null;
+  const lift = (dx * (lip.y - a.y) * height - dy * (lip.x - a.x) * width) / span;
+  if (!Number.isFinite(lift)) return null;
+  const shapes = result.faceBlendshapes?.[0]?.categories;
+  const left = shapes?.find(s => s.categoryName === 'mouthSmileLeft')?.score;
+  const right = shapes?.find(s => s.categoryName === 'mouthSmileRight')?.score;
+  const curve = Math.min(1, Math.max(0, lift / 0.12));
+  // Some runtimes produce landmarks without the expression categories.
+  if (left == null || right == null || !Number.isFinite(left + right)) {
+    return lift >= 0.065 ? curve : 0;
+  }
+  const strength = (left + right) / 2;
+  if (Math.min(left, right) < 0.2 || strength < 0.42) return 0;
+  if (lift < 0.025 && strength < 0.68) return 0;
+  return Math.max(strength, (strength + curve) / 2);
+}
 
 // The stock loader fetches the WASM only after it receives the face model.
 // Fetch both static files together. No camera permission or frames are involved.
@@ -65,11 +123,14 @@ export function discardWarmDetector() {
 export function useSmileCamera(onCapture: () => void) {
   const videoRef = useRef<HTMLVideoElement>(null);
   const session = useRef<AbortController | null>(null);
+  const shutter = useRef<(() => void) | null>(null);
   const [phase, setPhase] = useState<Phase>('idle');
   const [error, setError] = useState('');
   const [face, setFace] = useState(false);
   const [progress, setProgress] = useState(0);
   const [photo, setPhoto] = useState<Blob | null>(null);
+  const [score, setScore] = useState<Score | null>(null);
+  const [slow, setSlow] = useState(false);
   const stop = useCallback(() => {
     session.current?.abort();
     session.current = null;
@@ -85,15 +146,21 @@ export function useSmileCamera(onCapture: () => void) {
     const { signal } = controller;
     setPhase('opening');
     setPhoto(null);
+    setScore(null);
+    setSlow(false);
     setFace(false);
     setProgress(0);
     let detector: FaceLandmarker | undefined;
     let stream: MediaStream | undefined;
     let animation = 0;
     let timer = 0;
+    let steadinessTimer: number | undefined;
+    let capturing = false;
     function release() {
       clearTimeout(timer);
+      clearInterval(steadinessTimer);
       cancelAnimationFrame(animation);
+      shutter.current = null;
       stream?.getTracks().forEach(track => track.stop());
       stream = undefined;
       if (video) video.srcObject = null;
@@ -111,6 +178,41 @@ export function useSmileCamera(onCapture: () => void) {
     function watchFrames() {
       clearTimeout(timer);
       timer = window.setTimeout(interrupted, 6500);
+    }
+    function offerManual(video: HTMLVideoElement) {
+      if (steadinessTimer !== undefined || signal.aborted || capturing) return;
+      steadinessTimer = watchSteadiness(video, rating => {
+        if (capturing || signal.aborted) return;
+        setScore(rating);
+        shutter.current = () => void capture(video, rating);
+      });
+    }
+    function manual(video: HTMLVideoElement) {
+      if (signal.aborted || capturing) return;
+      clearTimeout(timer);
+      cancelAnimationFrame(animation);
+      detector?.close();
+      detector = undefined;
+      offerManual(video);
+      setPhase('manual');
+    }
+    async function capture(video: HTMLVideoElement, rating: Score) {
+      if (signal.aborted || capturing) return;
+      capturing = true;
+      try {
+        const frame = captureFrame(video);
+        release();
+        setPhase('preparing');
+        const blob = await compressPhoto(frame);
+        if (signal.aborted) return;
+        stop();
+        setScore(rating);
+        setPhoto(blob);
+        setPhase('done');
+        onCapture();
+      } catch {
+        fail('The photo didn’t come out. Try another smile?');
+      }
     }
     try {
       if (!isSecureContext || !navigator.mediaDevices?.getUserMedia) {
@@ -137,15 +239,24 @@ export function useSmileCamera(onCapture: () => void) {
       if (signal.aborted) return;
       clearTimeout(timer);
       setPhase('loading');
-      timer = window.setTimeout(() => fail('The smile detector took too long to load. Try again or skip.'), 150000);
+      // On slow networks keep the live preview useful while loading continues.
+      timer = window.setTimeout(() => { setSlow(true); offerManual(video); }, 8000);
       const pending = warming ?? createDetector();
       warming = undefined;
-      const model = await pending;
-      if (signal.aborted) {
+      const model = await pending.catch(() => null);
+      if (!model) {
+        assets = undefined;
+        return manual(video);
+      }
+      if (signal.aborted || capturing) {
         model.close();
         return;
       }
       detector = model;
+      clearInterval(steadinessTimer);
+      steadinessTimer = undefined;
+      shutter.current = null;
+      setScore(null);
       // Analyze a smaller, unmirrored copy. Capture still uses the original video.
       const input = document.createElement('canvas');
       const ctx = input.getContext('2d', { alpha: false });
@@ -154,14 +265,14 @@ export function useSmileCamera(onCapture: () => void) {
       watchFrames();
       let lastFrame = -1;
       let lastRun = 0;
-      let smooth = 0;
+      let total = 0;
       let since = 0;
       let smilingFrames = 0;
       let errors = 0;
       const scan = (now: number) => {
         if (signal.aborted || !detector) return;
         if (video.readyState >= 2 && video.currentTime !== lastFrame && now - lastRun >= 90) {
-          if (now - lastRun > 450) since = smooth = smilingFrames = 0;
+          if (now - lastRun > 450) since = total = smilingFrames = 0;
           lastFrame = video.currentTime;
           lastRun = now;
           watchFrames();
@@ -177,32 +288,27 @@ export function useSmileCamera(onCapture: () => void) {
               ctx.drawImage(video, 0, 0, w, h);
             }
             const result = detector.detectForVideo(ctx && scale < 1 ? input : video, now);
-            const shapes = result.faceBlendshapes[0]?.categories;
-            const score = (side: string) => shapes?.find(s => s.categoryName === 'mouthSmile' + side)?.score ?? 0;
-            const raw = (score('Left') + score('Right')) / 2;
-            setFace(Boolean(shapes?.length));
-            smooth = shapes?.length ? smooth * 0.55 + raw * 0.45 : 0;
-            since = smooth >= 0.36 && raw >= 0.24 ? since || now : 0;
-            smilingFrames = since ? smilingFrames + 1 : 0;
+            const strength = smileSignal(result, video.videoWidth, video.videoHeight);
+            setFace(strength !== null);
+            if (strength) {
+              since ||= now;
+              total += strength;
+              smilingFrames++;
+            } else {
+              since = total = smilingFrames = 0;
+            }
             const held = since ? now - since : 0;
             setProgress(Math.min(1, held / holdMs, smilingFrames / 4));
             if (held >= holdMs && smilingFrames >= 4) {
-              const frame = captureFrame(video);
-              release();
-              setPhase('preparing');
-              void compressPhoto(frame).then(blob => {
-                if (signal.aborted) return;
-                stop();
-                setPhoto(blob);
-                setPhase('done');
-                onCapture();
-              }).catch(() => fail('The photo didn’t come out. Try another smile?'));
+              // The game score reflects the entire held smile, not a single peak.
+              void capture(video, { kind: 'smile', points: Math.min(10, Math.round(10 * total / smilingFrames)) });
               return;
             }
             errors = 0;
           } catch {
-            since = smooth = smilingFrames = 0;
-            if (++errors >= 3) return fail('The smile detector needs a fresh start. Try again or skip.');
+            since = total = smilingFrames = 0;
+            setProgress(0);
+            if (++errors >= 3) return manual(video);
           }
         }
         animation = requestAnimationFrame(scan);
@@ -218,5 +324,6 @@ export function useSmileCamera(onCapture: () => void) {
       }
     }
   }
-  return { videoRef, start, stop, phase, error, face, progress, photo };
+  return { videoRef, start, stop, phase, error, face, progress, photo, score, slow,
+    takePhoto: () => shutter.current?.() };
 }

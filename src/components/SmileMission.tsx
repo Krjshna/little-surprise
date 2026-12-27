@@ -11,7 +11,7 @@ export function SmileMission({ onStart, onCapture, next }: {
   next: () => void;
 }) {
   const camera = useSmileCamera(onCapture);
-  const { phase, photo, progress, face } = camera;
+  const { phase, photo, progress, face, score } = camera;
   const state = useDelivery();
   const offer = sharingEnabled && state === 'not-requested';
   const [url, setUrl] = useState('');
@@ -26,12 +26,14 @@ export function SmileMission({ onStart, onCapture, next }: {
     onStart();
     void camera.start();
   }
-  const active = phase === 'opening' || phase === 'loading' || phase === 'live';
+  const active = phase === 'opening' || phase === 'loading' || phase === 'live' || phase === 'manual';
+  const scoreLabel = score && `${score.kind === 'smile' ? 'Smile score' : 'Steady shot'} · ${score.points}/10 💗`;
   const hints = {
     opening: 'Allow camera access when you’re ready.',
     loading: 'Waking up the smile machine… The first visit can take a little longer.',
     live: !face ? 'Look straight at the camera 😊' : progress ? 'Hold that smile…' : 'Show me that smile! 🥹',
-    preparing: 'Smile detected! 💗',
+    manual: 'Smile scanner unavailable. Hold still for a steady shot! 📸',
+    preparing: 'Getting your photo ready… 💗',
     error: camera.error,
     idle: 'Agent Shanika, we need proof of that beautiful smile! 📸',
     done: '',
@@ -40,7 +42,7 @@ export function SmileMission({ onStart, onCapture, next }: {
   return (
     <div className="smile-panel">
       <h2 className="mission-step-title">
-        <ScanFace size={23} aria-hidden /> {photo ? 'Smile detected! 💗' : story.mission.smile.title}
+        <ScanFace size={23} aria-hidden /> {photo ? (score?.kind === 'smile' ? 'Smile detected! 💗' : 'Photo ready! 💗') : story.mission.smile.title}
       </h2>
       <div className="photo-frame" hidden={!active && !photo}>
         <video ref={camera.videoRef} muted playsInline autoPlay hidden={!active} aria-label="Mirrored camera preview" />
@@ -51,6 +53,7 @@ export function SmileMission({ onStart, onCapture, next }: {
       </div>
       {photo ? (
         <>
+          <p role="status"><strong>{scoreLabel}</strong></p>
           <strong>Warning! This smile is dangerously cute 😂</strong>
           {offer ? (
             <>
@@ -77,6 +80,12 @@ export function SmileMission({ onStart, onCapture, next }: {
             </div>
           )}
           <p role="status">{hints[phase]}</p>
+          {score && (phase === 'manual' || (phase === 'loading' && camera.slow)) && (
+            <>
+              <strong>{scoreLabel}</strong>
+              <button type="button" className="btn-primary" onClick={camera.takePhoto}>Take my photo 📸</button>
+            </>
+          )}
           {phase === 'live' && <progress value={progress} max="1" aria-label="Time holding a smile" />}
           {(phase === 'idle' || phase === 'error') && (
             <>
