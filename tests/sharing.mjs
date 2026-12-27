@@ -45,7 +45,7 @@ try {
     if (decision === 'decline') {
       await click('No, keep it mine');
       await click('Annoying Krishna');
-      await click('Next Mission');
+      await click('Continue privately');
       await page.locator('.runner').waitFor();
       assert.equal(requests.length, 0);
       await page.close();
@@ -55,9 +55,8 @@ try {
     await click('Annoying Krishna');
     assert.equal(requests.length, 1);
     assert.match(requests[0].jpeg, /^\/9j\//);
-    await page.getByRole('checkbox', { name: /Email this answer to Krishna/ }).check();
-    assert.equal(requests.length, 1);
-    await click('Next Mission');
+    assert.equal(await page.getByRole('checkbox').count(), 0);
+    await click('Send to Krishna & continue');
     await page.locator('.runner').waitFor();
     assert.deepEqual(requests.map(r => r.kind), ['photo', 'answer']);
     assert.equal(requests[1].answer, 'd');

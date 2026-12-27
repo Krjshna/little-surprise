@@ -33,7 +33,6 @@ export function MissionScene({
 }) {
   const reduced = useReducedMotion();
   const [step, setStep] = useState<MissionStep>('intro');
-  const [sendAnswer, setSendAnswer] = useState(false);
   const [selected, setSelected] = useState<string | null>(null);
   const [toast, setToast] = useState(false);
   const [awardEntered, setAwardEntered] = useState(0);
@@ -101,7 +100,6 @@ export function MissionScene({
 
   const chooseOption = useCallback(
     (id: string) => {
-      setSendAnswer(false);
       setSelected(id);
       playSfx('pop');
     },
@@ -126,6 +124,11 @@ export function MissionScene({
   }, [fireBurst, later, leaving, onNext, playSfx, reduced]);
 
   const selectedOption = mission.question.options.find((option) => option.id === selected);
+  const offerSharing = canShareAnswer();
+  const continueQuiz = () => {
+    setStep('catch');
+    scrollTop();
+  };
 
   return (
     <section className="scene scene-mission">
@@ -305,23 +308,22 @@ export function MissionScene({
                   animate={{ opacity: 1, y: 0 }}
                   transition={{ delay: 0.14, duration: 0.28 }}
                 >
-                  {canShareAnswer() && (
-                    <label className="news-choice" style={{ display: 'flex', minHeight: 44, alignItems: 'center', cursor: 'pointer' }}>
-                      <input type="checkbox" checked={sendAnswer} onChange={event => setSendAnswer(event.target.checked)}
-                        style={{ width: 20, height: 20, accentColor: '#c62674' }} />
-                      Email this answer to Krishna when I continue 💌
-                    </label>
+                  {offerSharing && (
+                    <div className="mission-actions-row">
+                      <button type="button" className="btn-primary btn-wide" onClick={() => {
+                        void shareAnswer(selectedOption.id);
+                        continueQuiz();
+                      }}>
+                        Send to Krishna &amp; continue 💌
+                      </button>
+                    </div>
                   )}
                   <div className="mission-actions-row">
                     <button type="button" className="btn-ghost" onClick={() => setSelected(null)}>
                       <RotateCcw size={15} aria-hidden="true" /> {mission.question.tryAnother}
                     </button>
-                    <button type="button" className="btn-primary" onClick={() => {
-                      if (sendAnswer) void shareAnswer(selectedOption.id);
-                      setStep('catch');
-                      scrollTop();
-                    }}>
-                      {mission.question.next}
+                    <button type="button" className={offerSharing ? 'btn-ghost' : 'btn-primary'} onClick={continueQuiz}>
+                      {offerSharing ? 'Continue privately' : mission.question.next}
                     </button>
                   </div>
                 </motion.div>
